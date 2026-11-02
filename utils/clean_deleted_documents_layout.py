@@ -26,7 +26,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sqlalchemy import create_engine, func, select, delete, update, or_
+from sqlalchemy import create_engine, func, select, delete, update, or_, exists
 from sqlalchemy.orm import sessionmaker
 
 from app.db.model import (Document, DocumentState, Image, TextRegion, TextLine, Annotation, Request,
@@ -167,20 +167,28 @@ def clean_document(session, document, clean_pages):
     doc_id = document.id
     deleted_regions = deleted_lines = 0
 
+    # Lock the document row and re-check that it is still deleted (it was selected earlier, outside this transaction).
+    still_deleted = session.execute(
+        select(Document.deleted).where(Document.id == doc_id).with_for_update()).scalar()
+    if still_deleted is not True:
+        raise RuntimeError('Document is no longer marked as deleted, refusing to clean it.')
+
+    has_annotation = exists().where(Annotation.text_line_id == TextLine.id)
+    is_annotated = or_(TextLine.annotated == True, has_annotation)
+
     for page_ids in chunks(clean_pages):
         region_ids = select(TextRegion.id).where(TextRegion.image_id.in_(page_ids))
-        line_ids = select(TextLine.id).where(TextLine.region_id.in_(region_ids))
 
         # Safety net: never delete annotated lines, even if something changed since the stats were taken.
         annotated = session.execute(
-            select(func.count(TextLine.id)).where(TextLine.id.in_(line_ids),
-                                                  or_(TextLine.annotated == True,
-                                                      TextLine.id.in_(select(Annotation.text_line_id))))).scalar()
+            select(func.count(TextLine.id)).where(TextLine.region_id.in_(region_ids), is_annotated)).scalar()
         if annotated:
             raise RuntimeError('Pages gained annotations since the check, refusing to clean the document.')
 
+        # The delete itself also excludes annotated lines. If any were left, deleting their region below fails
+        # on the textlines_region_id_fkey constraint and the whole document is rolled back.
         deleted_lines += session.execute(
-            delete(TextLine).where(TextLine.region_id.in_(region_ids))
+            delete(TextLine).where(TextLine.region_id.in_(region_ids), ~is_annotated)
             .execution_options(synchronize_session=False)).rowcount
         deleted_regions += session.execute(
             delete(TextRegion).where(TextRegion.image_id.in_(page_ids))
@@ -221,7 +229,7 @@ def main():
     csv_path = args.csv or 'clean_deleted_documents_{}.csv'.format(datetime.datetime.now().strftime('%Y%m%d_%H%M%S'))
     mode = 'EXECUTE' if args.execute else 'DRY RUN'
     print('Mode: {}'.format(mode))
-    print('Database: {}'.format(engine.url.render_as_string(hide_password=True)))
+    #print('Database: {}'.format(str(engine.url.render_as_string(hide_password=True)))
     print('CSV: {}'.format(csv_path))
 
     query = (select(Document.id)
