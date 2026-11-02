@@ -14,6 +14,8 @@ import logging
 
 from client_helper import join_url
 from client_helper import unzip_response_to_dir
+from client_helper import is_valid_zip_file
+from client_helper import unzip_file_to_dir
 from client_helper import get_images
 from client_helper import post_result
 from client_helper import log_in
@@ -77,7 +79,8 @@ def check_and_process_ocr_request(config, session, gpu_mode):
         module_logger.info(image_id)
     module_logger.info("##############################################################")
 
-    working_dir = os.path.join(config['SETTINGS']['working_directory'], request_id)
+    base_working_dir = config['SETTINGS']['working_directory']
+    working_dir = os.path.join(base_working_dir, request_id)
     parse_folder_path = config['SETTINGS']['parse_folder_path']
     select_embed_id_path = config['SETTINGS']['select_embed_id_path']
     train_pytorch_ocr_path = config['SETTINGS']['train_pytorch_ocr_path']
@@ -101,7 +104,8 @@ def check_and_process_ocr_request(config, session, gpu_mode):
     module_logger.info("GETTING CONFIG AND MODELS")
     module_logger.info("##############################################################")
     get_config_and_models(session, base_url, ocr_get_config_route, ocr_get_baseline_route, ocr_get_ocr_route,
-                          ocr_get_language_model_route, baseline_id, ocr_id, language_model_id, models_folder)
+                          ocr_get_language_model_route, baseline_id, ocr_id, language_model_id, models_folder,
+                          base_working_dir)
     module_logger.info("##############################################################")
 
     module_logger.info("")
@@ -260,7 +264,8 @@ def check_and_process_ocr_request(config, session, gpu_mode):
 
 
 def get_config_and_models(session, base_url, ocr_get_config_route, ocr_get_baseline_route, ocr_get_ocr_route,
-                          ocr_get_language_model_route, baseline_id, ocr_id, language_model_id, models_folder):
+                          ocr_get_language_model_route, baseline_id, ocr_id, language_model_id, models_folder,
+                          model_cache_dir):
     baseline_route = "none"
     language_model_route = "none"
     if baseline_id is not None:
@@ -276,9 +281,7 @@ def get_config_and_models(session, base_url, ocr_get_config_route, ocr_get_basel
         module_logger.info("GETTING BASELINE: {}".format(baseline_id))
         baseline_response = session.get(join_url(base_url, ocr_get_baseline_route, baseline_id))
         unzip_model_response(baseline_response, models_folder)
-    module_logger.info("GETTING OCR: {}".format(ocr_id))
-    ocr_response = session.get(join_url(base_url, ocr_get_ocr_route, ocr_id))
-    unzip_model_response(ocr_response, models_folder)
+    get_ocr_model(session, base_url, ocr_get_ocr_route, ocr_id, models_folder, model_cache_dir)
     if language_model_id is not None:
         module_logger.info("GETTING LANGUAGE MODEL: {}".format(language_model_id))
         language_model_response = session.get(join_url(base_url, ocr_get_language_model_route, language_model_id))
@@ -301,6 +304,33 @@ def unzip_model_response(response, models_folder):
     model_type_folder_name = os.path.join(models_folder, model_type_folder_name)
     os.makedirs(model_type_folder_name)
     unzip_response_to_dir(response, model_type_folder_name)
+
+
+def get_ocr_model(session, base_url, ocr_get_ocr_route, ocr_id, models_folder, model_cache_dir):
+    ocr_model_folder = os.path.join(models_folder, "ocr")
+    os.makedirs(ocr_model_folder)
+
+    os.makedirs(model_cache_dir, exist_ok=True)
+    cache_zip_path = os.path.join(model_cache_dir, "ocr_{}.zip".format(ocr_id))
+
+    if is_valid_zip_file(cache_zip_path):
+        module_logger.info("USING CACHED OCR MODEL ZIP: {}".format(cache_zip_path))
+        unzip_file_to_dir(cache_zip_path, ocr_model_folder)
+        return
+
+    module_logger.info("GETTING OCR: {}".format(ocr_id))
+    ocr_response = session.get(join_url(base_url, ocr_get_ocr_route, ocr_id))
+
+    tmp_cache_zip_path = cache_zip_path + ".tmp"
+    with open(tmp_cache_zip_path, 'wb') as handle:
+        handle.write(ocr_response.content)
+
+    if is_valid_zip_file(tmp_cache_zip_path):
+        os.replace(tmp_cache_zip_path, cache_zip_path)
+        unzip_file_to_dir(cache_zip_path, ocr_model_folder)
+    else:
+        os.remove(tmp_cache_zip_path)
+        unzip_response_to_dir(ocr_response, ocr_model_folder)
 
 
 def finetune_model(working_dir, train_pytorch_ocr_path, model_config, parse_folder_path, images_folder, annotated_xmls_folder,

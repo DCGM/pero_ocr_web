@@ -28,6 +28,21 @@ def unzip_response_to_dir(response, dir):
     os.remove(tmp_zip_path)
 
 
+def is_valid_zip_file(path):
+    if not os.path.isfile(path):
+        return False
+    try:
+        with zipfile.ZipFile(path, 'r') as zip_ref:
+            return zip_ref.testzip() is None
+    except (zipfile.BadZipFile, OSError):
+        return False
+
+
+def unzip_file_to_dir(zip_path, dir):
+    with zipfile.ZipFile(zip_path, 'r') as zip_ref:
+        zip_ref.extractall(dir)
+
+
 def get_images(session, base_url, document_get_image_route, image_ids, image_folder):
     number_of_images = len(image_ids)
     for i, image_id in enumerate(sorted(image_ids)):
