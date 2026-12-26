@@ -4,13 +4,13 @@
 The database is only read. The output is the same as of backend/tools/dump_annotation_info.py in pero_web_2, so the files of
 both applications can be used together. Tab-separated files with a header in --output-dir:
 
-    pages.tsv          page, document, image. Only the pages from --pages which are in the database.
-    documents.tsv      document, owner, collaborators, created, name. The documents of these pages.
-    annotations.tsv    line, page, user, time (UTC), changed_characters, characters, for_training. One row for every annotation
-                       of the whole database in the order of time, a line can have more of them. for_training is t or f as set
-                       in the editor.
-    users_private.tsv  user, email, name, institution. Personal data, only the owner of the file can read it. The other files
-                       have only the ids of the users.
+    pages_to_documents.tsv    page, document, image. Only the pages from --pages which are in the database.
+    document_owners.tsv       document, owner, collaborators, created, name. The documents of these pages.
+    line_annotations.tsv      line, page, user, time (UTC), changed_characters, characters, for_training. One row for every
+                              annotation of the whole database in the order of time, a line can have more of them.
+                              for_training is t or f as set in the editor.
+    user_names_private.tsv    user, email, name, institution. Personal data, only the owner of the file can read it. The
+                              other files have only the ids of the users.
 
 Run it on the server with --config-py config.py, or from another computer with --ssh-host pero@pero-ocr. The password of the
 database is read from config.py on the server and stays there.
@@ -124,20 +124,20 @@ def main() -> None:
     db = Database(args.ssh_host, args.config_py)
 
     documents, users = set(), set()
-    for _, document, _ in save(args.output_dir / "pages.tsv", "page document image", db.rows(
+    for _, document, _ in save(args.output_dir / "pages_to_documents.tsv", "page document image", db.rows(
             f"select id, document_id, {one_line('filename')} from images where id {ids} order by id" for ids in in_ids(page_ids))):
         documents.add(document)
     for _, owner, collaborators, *_ in save(
-            args.output_dir / "documents.tsv", "document owner collaborators created name", db.rows(
+            args.output_dir / "document_owners.tsv", "document owner collaborators created name", db.rows(
                 f"""select d.id, d.user_id, (select string_agg(c.user_id::text, ',' order by c.user_id::text)
                     from userdocuments c where c.document_id = d.id and c.user_id <> d.user_id),
                     d.created_date::date, {one_line('d.name')} from documents d where d.id {ids} order by d.id"""
                 for ids in in_ids(documents))):
         users.update([owner, *collaborators.split(",")])
-    for row in save(args.output_dir / "annotations.tsv",
+    for row in save(args.output_dir / "line_annotations.tsv",
                     "line page user time changed_characters characters for_training", db.rows(annotation_queries(db))):
         users.add(row[2])
-    for _ in save(args.output_dir / "users_private.tsv", "user email name institution", (row for row in db.rows([
+    for _ in save(args.output_dir / "user_names_private.tsv", "user email name institution", (row for row in db.rows([
             f"""select id, {one_line('email')}, {one_line("concat_ws(' ', first_name, last_name)")}, {one_line('institution')}
                 from users order by id"""]) if row[0] in users), private=True):
         pass
