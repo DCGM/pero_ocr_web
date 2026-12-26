@@ -4,7 +4,8 @@
 The database is only read. The output is the same as of backend/tools/dump_annotation_info.py in pero_web_2, so the files of
 both applications can be used together. Tab-separated files with a header in --output-dir:
 
-    pages_to_documents.tsv    page, document, image. Only the pages from --pages which are in the database.
+    pages_to_documents.tsv    page, document, image, image_md5. Only the pages from --pages which are in the database.
+                              image_md5 is empty when the database has another kind of hash (old images).
     document_owners.tsv       document, owner, collaborators, created, name. The documents of these pages.
     line_annotations.tsv      line, page, user, time (UTC), changed_characters, characters, for_training. One row for every
                               annotation of the whole database in the order of time, a line can have more of them.
@@ -124,8 +125,9 @@ def main() -> None:
     db = Database(args.ssh_host, args.config_py)
 
     documents, users = set(), set()
-    for _, document, _ in save(args.output_dir / "pages_to_documents.tsv", "page document image", db.rows(
-            f"select id, document_id, {one_line('filename')} from images where id {ids} order by id" for ids in in_ids(page_ids))):
+    for _, document, *_ in save(args.output_dir / "pages_to_documents.tsv", "page document image image_md5", db.rows(
+            f"""select id, document_id, {one_line('filename')}, case when imagehash ~ '^[0-9a-f]{{32}}$' then imagehash else '' end
+                from images where id {ids} order by id""" for ids in in_ids(page_ids))):
         documents.add(document)
     for _, owner, collaborators, *_ in save(
             args.output_dir / "document_owners.tsv", "document owner collaborators created name", db.rows(
