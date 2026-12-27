@@ -17,10 +17,10 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import hashlib
 import json
 import logging
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -253,12 +253,9 @@ def fetch_page_ids_from_db(
     return page_ids, watermark
 
 
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
+def without_export_time(xml: bytes) -> bytes:
+    """The server writes the time of the download to every PAGE XML, so unchanged pages differ in it."""
+    return re.sub(rb"<(Created|LastChange)>[^<]*</\1>", b"", xml, count=2)
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -355,8 +352,7 @@ def sync_one_page(
     xml_bytes = r_xml.content
     xml_path = xml_dir / f"{page_uuid}.xml"
     if xml_path.is_file():
-        new_hash = hashlib.sha256(xml_bytes).hexdigest()
-        if new_hash == sha256_file(xml_path):
+        if without_export_time(xml_bytes) == without_export_time(xml_path.read_bytes()):
             xml_status = "unchanged"
         else:
             atomic_write_bytes(xml_path, xml_bytes)
