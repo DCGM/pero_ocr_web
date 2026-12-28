@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 import requests
+from lxml import etree
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -45,6 +46,7 @@ DEFAULT_ROUTES = {
     "authentification": "/auth/login",
     "login_page": "/document/documents",
     "annotated_lines": "/document/get_annotated_page_xml_lines",
+    "all_lines": "/document/get_page_xml_lines",
     "download_images": "/document/get_image",
 }
 
@@ -111,6 +113,8 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--retries", type=int, default=3, help="HTTP retry attempts per page (default: 3).")
     ap.add_argument("--overwrite-images", action="store_true", help="Re-download images even if already present on disk.")
     ap.add_argument("--skip-images", action="store_true", help="Download only PAGE XMLs, not images.")
+    ap.add_argument("--all-lines", action="store_true", help="Save all lines of the pages, not only the annotated ones. "
+                    "Every line has \"annotated\": true or false in the attribute custom.")
     ap.add_argument("--dry-run", action="store_true", help="Run DB query and report counts without downloading.")
     ap.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     return ap.parse_args()
@@ -258,6 +262,21 @@ def without_export_time(xml: bytes) -> bytes:
     return re.sub(rb"<(Created|LastChange)>[^<]*</\1>", b"", xml, count=2)
 
 
+def mark_annotated_lines(full: bytes, annotated: bytes) -> bytes:
+    """The full PAGE XML, in which "annotated" in the attribute custom of every line says whether the line is also in the annotated PAGE XML."""
+    root = etree.fromstring(full)
+    annotated = {line.get("id") for line in etree.fromstring(annotated).iter("{*}TextLine")}
+    lines = list(root.iter("{*}TextLine"))
+    missing = annotated - {line.get("id") for line in lines}
+    if missing:
+        raise ValueError(f"Annotated lines are not in the full PAGE XML: {sorted(missing)}")
+    for line in lines:
+        custom = json.loads(line.get("custom") or "{}")
+        custom["annotated"] = line.get("id") in annotated
+        line.set("custom", json.dumps(custom))
+    return etree.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
 def atomic_write_bytes(path: Path, data: bytes) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
@@ -342,6 +361,7 @@ def sync_one_page(
     *,
     skip_images: bool,
     overwrite_images: bool,
+    all_lines: bool = False,
 ) -> tuple[str, str, Optional[str]]:
     """Sync one page. Returns (xml_status, img_status, error_message)."""
     xml_url = join_url(client.base_url, DEFAULT_ROUTES["annotated_lines"], page_uuid)
@@ -350,6 +370,11 @@ def sync_one_page(
         return "failed", "skipped", f"XML HTTP {r_xml.status_code}"
 
     xml_bytes = r_xml.content
+    if all_lines:
+        r_all = client.get_with_retry(join_url(client.base_url, DEFAULT_ROUTES["all_lines"], page_uuid))
+        if r_all.status_code != 200:
+            return "failed", "skipped", f"XML with all lines HTTP {r_all.status_code}"
+        xml_bytes = mark_annotated_lines(r_all.content, xml_bytes)
     xml_path = xml_dir / f"{page_uuid}.xml"
     if xml_path.is_file():
         if without_export_time(xml_bytes) == without_export_time(xml_path.read_bytes()):
@@ -487,6 +512,7 @@ def main() -> int:
                 img_dir,
                 skip_images=args.skip_images,
                 overwrite_images=args.overwrite_images,
+                all_lines=args.all_lines,
             ): pid
             for pid in page_ids
         }
