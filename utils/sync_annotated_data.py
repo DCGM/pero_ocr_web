@@ -395,6 +395,9 @@ def sync_one_page(
 
     img_url = join_url(client.base_url, DEFAULT_ROUTES["download_images"], page_uuid)
     r_img = client.get_with_retry(img_url)
+    if r_img.status_code == 404:  # the server has lost the image, the page cannot be used and trying again does not help
+        xml_path.unlink()
+        return "no_image", "missing", None
     if r_img.status_code != 200:
         return xml_status, "failed", f"IMAGE HTTP {r_img.status_code}"
 
@@ -494,10 +497,12 @@ def main() -> int:
         "xml_updated": 0,
         "xml_unchanged": 0,
         "xml_failed": 0,
+        "xml_no_image": 0,
         "img_downloaded": 0,
         "img_existing": 0,
         "img_skipped": 0,
         "img_failed": 0,
+        "img_missing": 0,
     }
     failed_pages: list[tuple[str, str]] = []
     t0 = time.monotonic()
@@ -527,6 +532,8 @@ def main() -> int:
 
             counts[f"xml_{xml_st}"] += 1
             counts[f"img_{img_st}"] += 1
+            if img_st == "missing":
+                LOG.warning("Page %s left out: its image is not on the server (HTTP 404)", pid)
             if err is not None:
                 failed_pages.append((pid, err))
                 LOG.warning("Page %s failed: %s", pid, err)
@@ -546,6 +553,9 @@ def main() -> int:
                     counts["img_existing"],
                     counts["img_failed"],
                 )
+
+    if counts["img_missing"]:
+        LOG.warning("Left out %d pages whose image is not on the server.", counts["img_missing"])
 
     if failed_pages:
         fail_path = output_dir / f"sync_failed.{run_ts}.txt"
